@@ -1,25 +1,23 @@
-name: Build NetCapture APK
+name: Build YouTube AdBlock TV APK
 
-# Single-file workflow: it writes the whole Android project (Java + Gradle) into the
-# runner workspace, builds a debug APK, and uploads it as an artifact.
-# Put this file at .github/workflows/build.yml, push, then download the APK from
-# Actions > (run) > Artifacts.
+# Self-contained: no other files needed in the repo.
+# Generates a tiny Android TV app (WebView -> youtube.com/tv, original YouTube UI)
+# and injects ONLY an ad-data stripper (technique from TizenTube's ad blocker, GPL-3.0).
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -29,14 +27,18 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.9'
 
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Generate Android project
         run: |
-          cat > settings.gradle <<'__EOF__'
+          P="$GITHUB_WORKSPACE/_android"
+          J="$P/app/src/main/java/com/local/ytadblock/tv"
+          mkdir -p "$J" "$P/app/src/main/assets" "$P/app/src/main/res/drawable"
+
+          cat > "$P/settings.gradle" <<'EOF'
           pluginManagement {
               repositories {
                   google()
@@ -45,46 +47,57 @@ jobs:
               }
           }
           dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
                   google()
                   mavenCentral()
               }
           }
-          rootProject.name = "NetCapture"
+          rootProject.name = "YtAdBlockTv"
           include ':app'
-          __EOF__
-          cat > build.gradle <<'__EOF__'
+          EOF
+
+          cat > "$P/build.gradle" <<'EOF'
           plugins {
-              id 'com.android.application' version '8.3.2' apply false
+              id 'com.android.application' version '8.5.2' apply false
           }
-          __EOF__
-          cat > gradle.properties <<'__EOF__'
+          EOF
+
+          cat > "$P/gradle.properties" <<'EOF'
           org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
-          android.useAndroidX=false
+          android.useAndroidX=true
           android.nonTransitiveRClass=true
-          __EOF__
-          mkdir -p app
-          cat > app/build.gradle <<'__EOF__'
+          EOF
+
+          cat > "$P/app/build.gradle" <<'EOF'
           plugins {
               id 'com.android.application'
           }
 
           android {
-              namespace 'com.netcapture.app'
+              namespace 'com.local.ytadblock.tv'
               compileSdk 34
 
               defaultConfig {
-                  applicationId "com.netcapture.app"
-                  minSdk 29
-                  targetSdk 33
-                  versionCode 1
-                  versionName "1.0"
+                  applicationId 'com.local.ytadblock.tv'
+                  minSdk 21
+                  targetSdk 34
+                  versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
+                  versionName "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "1")
+              }
+
+              signingConfigs {
+                  release {
+                      storeFile file(System.getenv("KEYSTORE_PATH") ?: "release.jks")
+                      storePassword System.getenv("KEYSTORE_PASSWORD") ?: "android"
+                      keyAlias System.getenv("KEY_ALIAS") ?: "key"
+                      keyPassword System.getenv("KEY_PASSWORD") ?: "android"
+                  }
               }
 
               buildTypes {
                   release {
                       minifyEnabled false
+                      signingConfig signingConfigs.release
                   }
               }
 
@@ -92,1059 +105,358 @@ jobs:
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
-
-              packaging {
-                  resources {
-                      excludes += ['META-INF/versions/**', 'META-INF/MANIFEST.MF', 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*']
-                  }
-              }
           }
 
           dependencies {
-              implementation 'org.bouncycastle:bcprov-jdk18on:1.78.1'
-              implementation 'org.bouncycastle:bcpkix-jdk18on:1.78.1'
+              implementation 'androidx.webkit:webkit:1.11.0'
           }
-          __EOF__
-          mkdir -p app/src/main
-          cat > app/src/main/AndroidManifest.xml <<'__EOF__'
+          EOF
+
+          cat > "$P/app/src/main/AndroidManifest.xml" <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
               <uses-permission android:name="android.permission.INTERNET" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
               <application
                   android:allowBackup="false"
-                  android:icon="@android:drawable/sym_def_app_icon"
-                  android:label="NetCapture"
-                  android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+                  android:label="YouTube AdBlock"
+                  android:icon="@drawable/ic_launcher"
+                  android:banner="@drawable/banner"
+                  android:hardwareAccelerated="true"
+                  android:usesCleartextTraffic="false"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 
                   <activity
                       android:name=".MainActivity"
-                      android:exported="true">
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode|screenLayout|smallestScreenSize|layoutDirection">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
-
-                  <service
-                      android:name=".ProxyService"
-                      android:exported="false" />
-
-                  <service
-                      android:name=".CaptureVpnService"
-                      android:exported="false"
-                      android:permission="android.permission.BIND_VPN_SERVICE">
-                      <intent-filter>
-                          <action android:name="android.net.VpnService" />
-                      </intent-filter>
-                  </service>
               </application>
           </manifest>
-          __EOF__
-          mkdir -p app/src/main/java/com/netcapture/app
-          cat > app/src/main/java/com/netcapture/app/Store.java <<'__EOF__'
-          package com.netcapture.app;
+          EOF
 
-          import android.os.Handler;
-          import android.os.Looper;
+          cat > "$P/app/src/main/res/drawable/ic_launcher.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="96dp" android:height="96dp"
+              android:viewportWidth="96" android:viewportHeight="96">
+              <path android:fillColor="#FF0000" android:pathData="M0,0h96v96h-96z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M38,28L38,68L70,48z" />
+          </vector>
+          EOF
 
-          import java.text.SimpleDateFormat;
-          import java.util.ArrayList;
-          import java.util.Date;
-          import java.util.List;
-          import java.util.Locale;
+          cat > "$P/app/src/main/res/drawable/banner.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="320dp" android:height="180dp"
+              android:viewportWidth="320" android:viewportHeight="180">
+              <path android:fillColor="#0F0F0F" android:pathData="M0,0h320v180h-320z" />
+              <path android:fillColor="#FF0000" android:pathData="M120,60h80a16,16 0 0 1 16,16v28a16,16 0 0 1 -16,16h-80a16,16 0 0 1 -16,-16v-28a16,16 0 0 1 16,-16z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M150,78L150,102L174,90z" />
+          </vector>
+          EOF
 
-          public final class Store {
+          # ---- The ONLY injected script: strips ad data from YouTube responses ----
+          cat > "$P/app/src/main/assets/adblock.js" <<'EOF'
+          (function () {
+            if (window.__ytAdBlockMin) return;
+            window.__ytAdBlockMin = true;
 
-              public static final class Entry {
-                  public final long time = System.currentTimeMillis();
-                  public final String method;
-                  public final String url;
-                  public final String headers;
+            function prune(r) {
+              try {
+                if (!r || typeof r !== 'object' || Array.isArray(r)) return r;
 
-                  public Entry(String method, String url, String headers) {
-                      this.method = method;
-                      this.url = url;
-                      this.headers = headers == null ? "" : headers;
-                  }
+                if (r.adPlacements) r.adPlacements = [];
+                if (r.playerAds) r.playerAds = false;
+                if (r.adSlots) r.adSlots = [];
 
-                  public String full() {
-                      return method + " " + url + "\n\n" + headers;
-                  }
+                var shelves = r.contents && r.contents.tvBrowseRenderer &&
+                  r.contents.tvBrowseRenderer.content &&
+                  r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer &&
+                  r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content &&
+                  r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer &&
+                  r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer.contents;
+                if (Array.isArray(shelves)) {
+                  var list = r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer;
+                  list.contents = shelves.filter(function (s) { return !s.adSlotRenderer; });
+                  list.contents.forEach(function (s) {
+                    var h = s.shelfRenderer && s.shelfRenderer.content &&
+                      s.shelfRenderer.content.horizontalListRenderer;
+                    if (h && Array.isArray(h.items)) {
+                      h.items = h.items.filter(function (i) { return !i.adSlotRenderer; });
+                    }
+                  });
+                }
 
-                  @Override
-                  public String toString() {
-                      return new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(time))
-                              + "  " + method + "  " + url;
-                  }
-              }
+                if (Array.isArray(r.entries)) {
+                  r.entries = r.entries.filter(function (e) {
+                    return !(e && e.command && e.command.reelWatchEndpoint &&
+                      e.command.reelWatchEndpoint.adClientParams &&
+                      e.command.reelWatchEndpoint.adClientParams.isAd);
+                  });
+                }
+              } catch (e) { /* never break the page */ }
+              return r;
+            }
 
-              private static final List<Entry> entries = new ArrayList<>();
-              private static final Handler main = new Handler(Looper.getMainLooper());
-              private static Runnable listener;
-              private static boolean pending;
+            var origParse = JSON.parse;
+            JSON.parse = function () {
+              return prune(origParse.apply(this, arguments));
+            };
 
-              private Store() {}
+            if (window.Response && Response.prototype.json) {
+              var origJson = Response.prototype.json;
+              Response.prototype.json = function () {
+                return origJson.apply(this, arguments).then(prune);
+              };
+            }
 
-              public static synchronized void add(Entry e) {
-                  entries.add(0, e);
-                  if (entries.size() > 5000) entries.remove(entries.size() - 1);
-                  notifyUi();
-              }
+            var origStringify = JSON.stringify;
+            JSON.stringify = function (value, replacer, space) {
+              try {
+                var ctx = value && value.playbackContext && value.playbackContext.contentPlaybackContext;
+                if (ctx && !ctx.isInlinePlaybackNoAd) {
+                  var copy = origParse(origStringify(value));
+                  copy.playbackContext.contentPlaybackContext.isInlinePlaybackNoAd = true;
+                  return origStringify.call(this, copy, replacer, space);
+                }
+              } catch (e) { /* fall through */ }
+              return origStringify.call(this, value, replacer, space);
+            };
 
-              public static synchronized List<Entry> snapshot() {
-                  return new ArrayList<>(entries);
-              }
+            // YouTube TV keeps its own JSON reference in window._yttv; point it at ours.
+            window.addEventListener('load', function () {
+              try {
+                var y = window._yttv;
+                if (y) for (var k in y) {
+                  if (y[k] && y[k].JSON && y[k].JSON.parse) y[k].JSON.parse = JSON.parse;
+                }
+              } catch (e) { }
+            });
+          })();
+          EOF
 
-              public static synchronized void clear() {
-                  entries.clear();
-                  notifyUi();
-              }
+          cat > "$J/MainActivity.java" <<'EOF'
+          package com.local.ytadblock.tv;
 
-              public static synchronized void setListener(Runnable r) {
-                  listener = r;
-              }
+          import android.annotation.SuppressLint;
+          import android.app.Activity;
+          import android.graphics.Bitmap;
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.view.KeyEvent;
+          import android.view.ViewGroup;
+          import android.view.WindowManager;
+          import android.webkit.CookieManager;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
 
-              private static void notifyUi() {
-                  if (pending || listener == null) return;
-                  pending = true;
-                  main.postDelayed(new Runnable() {
-                      @Override
-                      public void run() {
-                          Runnable l;
-                          synchronized (Store.class) {
-                              pending = false;
-                              l = listener;
-                          }
-                          if (l != null) l.run();
-                      }
-                  }, 250);
-              }
-          }
-          __EOF__
-          mkdir -p app/src/main/java/com/netcapture/app
-          cat > app/src/main/java/com/netcapture/app/Certs.java <<'__EOF__'
-          package com.netcapture.app;
-
-          import android.content.Context;
-
-          import org.bouncycastle.asn1.x500.X500Name;
-          import org.bouncycastle.asn1.x500.X500NameBuilder;
-          import org.bouncycastle.asn1.x500.style.BCStyle;
-          import org.bouncycastle.asn1.x509.BasicConstraints;
-          import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
-          import org.bouncycastle.asn1.x509.Extension;
-          import org.bouncycastle.asn1.x509.GeneralName;
-          import org.bouncycastle.asn1.x509.GeneralNames;
-          import org.bouncycastle.asn1.x509.KeyPurposeId;
-          import org.bouncycastle.asn1.x509.KeyUsage;
-          import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
-          import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
-          import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
-          import org.bouncycastle.operator.ContentSigner;
-          import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+          import androidx.webkit.WebViewCompat;
+          import androidx.webkit.WebViewFeature;
 
           import java.io.ByteArrayOutputStream;
-          import java.io.File;
-          import java.io.FileInputStream;
-          import java.io.FileOutputStream;
           import java.io.InputStream;
-          import java.math.BigInteger;
-          import java.security.KeyFactory;
-          import java.security.KeyPair;
-          import java.security.KeyPairGenerator;
-          import java.security.KeyStore;
-          import java.security.PrivateKey;
-          import java.security.PublicKey;
-          import java.security.SecureRandom;
-          import java.security.cert.CertificateFactory;
-          import java.security.cert.X509Certificate;
-          import java.security.spec.PKCS8EncodedKeySpec;
-          import java.util.Date;
-          import java.util.HashMap;
-          import java.util.Map;
-
-          import javax.net.ssl.KeyManagerFactory;
-          import javax.net.ssl.SSLContext;
-
-          /** Local root CA + per-host leaf certificates used to decrypt HTTPS for the proxy. */
-          final class Certs {
-
-              private static X509Certificate caCert;
-              private static PrivateKey caKey;
-              private static X500Name caName;
-              private static KeyPair leafPair;
-              private static final Map<String, SSLContext> cache = new HashMap<>();
-
-              private Certs() {}
-
-              static synchronized void init(Context ctx) throws Exception {
-                  if (caCert != null) return;
-                  File cf = new File(ctx.getFilesDir(), "ca.crt");
-                  File kf = new File(ctx.getFilesDir(), "ca.key");
-                  if (cf.exists() && kf.exists()) {
-                      try (InputStream in = new FileInputStream(cf)) {
-                          caCert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
-                      }
-                      caKey = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(readAll(kf)));
-                  } else {
-                      KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
-                      g.initialize(2048);
-                      KeyPair kp = g.generateKeyPair();
-                      X500Name n = new X500NameBuilder(BCStyle.INSTANCE)
-                              .addRDN(BCStyle.CN, "NetCapture Local CA")
-                              .addRDN(BCStyle.O, "NetCapture")
-                              .build();
-                      X509Certificate c = build(n, n, kp.getPublic(), kp.getPrivate(), true, null);
-                      try (FileOutputStream o = new FileOutputStream(cf)) { o.write(c.getEncoded()); }
-                      try (FileOutputStream o = new FileOutputStream(kf)) { o.write(kp.getPrivate().getEncoded()); }
-                      caCert = c;
-                      caKey = kp.getPrivate();
-                  }
-                  caName = new JcaX509CertificateHolder(caCert).getSubject();
-                  KeyPairGenerator lg = KeyPairGenerator.getInstance("RSA");
-                  lg.initialize(2048);
-                  leafPair = lg.generateKeyPair();
-              }
-
-              static synchronized byte[] caDer() throws Exception {
-                  return caCert.getEncoded();
-              }
-
-              static synchronized SSLContext contextFor(String host) throws Exception {
-                  SSLContext c = cache.get(host);
-                  if (c != null) return c;
-                  String cn = host.length() > 60 ? host.substring(0, 60) : host;
-                  X500Name subj = new X500NameBuilder(BCStyle.INSTANCE).addRDN(BCStyle.CN, cn).build();
-                  X509Certificate leaf = build(caName, subj, leafPair.getPublic(), caKey, false, host);
-                  KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
-                  ks.load(null, null);
-                  char[] pw = "capture".toCharArray();
-                  ks.setKeyEntry("k", leafPair.getPrivate(), pw, new java.security.cert.Certificate[]{leaf, caCert});
-                  KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-                  kmf.init(ks, pw);
-                  c = SSLContext.getInstance("TLS");
-                  c.init(kmf.getKeyManagers(), null, null);
-                  cache.put(host, c);
-                  return c;
-              }
-
-              private static X509Certificate build(X500Name issuer, X500Name subject, PublicKey pub,
-                                                   PrivateKey signKey, boolean ca, String san) throws Exception {
-                  long now = System.currentTimeMillis();
-                  long day = 24L * 3600L * 1000L;
-                  Date from = new Date(now - day);
-                  Date to = new Date(now + (ca ? 3650L : 365L) * day);
-                  BigInteger serial = new BigInteger(63, new SecureRandom()).add(BigInteger.ONE);
-                  JcaX509v3CertificateBuilder b = new JcaX509v3CertificateBuilder(issuer, serial, from, to, subject, pub);
-                  b.addExtension(Extension.basicConstraints, true, new BasicConstraints(ca));
-                  if (ca) {
-                      b.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
-                  } else {
-                      b.addExtension(Extension.keyUsage, true,
-                              new KeyUsage(KeyUsage.digitalSignature | KeyUsage.keyEncipherment));
-                      b.addExtension(Extension.extendedKeyUsage, false, new ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth));
-                      boolean ip = san.matches("[0-9.]+") || san.contains(":");
-                      b.addExtension(Extension.subjectAlternativeName, false,
-                              new GeneralNames(new GeneralName(ip ? GeneralName.iPAddress : GeneralName.dNSName, san)));
-                  }
-                  ContentSigner signer = new JcaContentSignerBuilder("SHA256withRSA").build(signKey);
-                  return new JcaX509CertificateConverter().getCertificate(b.build(signer));
-              }
-
-              private static byte[] readAll(File f) throws Exception {
-                  try (InputStream in = new FileInputStream(f); ByteArrayOutputStream bo = new ByteArrayOutputStream()) {
-                      byte[] buf = new byte[4096];
-                      int n;
-                      while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-                      return bo.toByteArray();
-                  }
-              }
-          }
-          __EOF__
-          mkdir -p app/src/main/java/com/netcapture/app
-          cat > app/src/main/java/com/netcapture/app/ProxyServer.java <<'__EOF__'
-          package com.netcapture.app;
-
-          import android.content.Context;
-
-          import java.io.BufferedInputStream;
-          import java.io.Closeable;
-          import java.io.EOFException;
-          import java.io.IOException;
-          import java.io.InputStream;
-          import java.io.OutputStream;
-          import java.net.InetAddress;
-          import java.net.InetSocketAddress;
-          import java.net.ServerSocket;
-          import java.net.Socket;
-          import java.nio.charset.Charset;
-          import java.nio.charset.StandardCharsets;
-          import java.util.ArrayList;
-          import java.util.List;
-          import java.util.Locale;
-          import java.util.Set;
-          import java.util.concurrent.ConcurrentHashMap;
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
-
-          import javax.net.ssl.HttpsURLConnection;
-          import javax.net.ssl.SSLPeerUnverifiedException;
-          import javax.net.ssl.SSLSocket;
-          import javax.net.ssl.SSLSocketFactory;
-
-          /** Minimal HTTP/1.1 forward proxy with HTTPS interception (MITM using the local CA). */
-          final class ProxyServer {
-
-              static final int PORT = 8888;
-              private static final Charset ISO = StandardCharsets.ISO_8859_1;
-
-              private static volatile boolean running;
-              private static volatile ServerSocket server;
-              private static ExecutorService pool;
-              private static final Set<Socket> active = ConcurrentHashMap.newKeySet();
-
-              private ProxyServer() {}
-
-              static boolean isRunning() {
-                  return running;
-              }
-
-              static synchronized void start(final Context app) {
-                  if (running) return;
-                  running = true;
-                  pool = Executors.newCachedThreadPool();
-                  new Thread(new Runnable() {
-                      @Override
-                      public void run() {
-                          try {
-                              Certs.init(app);
-                              ServerSocket ss = new ServerSocket();
-                              ss.setReuseAddress(true);
-                              ss.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT));
-                              server = ss;
-                              while (running) {
-                                  Socket s = ss.accept();
-                                  pool.execute(new Conn(s));
-                              }
-                          } catch (Exception e) {
-                              if (running) {
-                                  running = false;
-                                  Store.add(new Store.Entry("ERROR", "proxy stopped: " + e, ""));
-                              }
-                          }
-                      }
-                  }, "proxy-accept").start();
-              }
-
-              static synchronized void stop() {
-                  running = false;
-                  close(server);
-                  server = null;
-                  for (Socket s : active) close(s);
-                  active.clear();
-                  if (pool != null) pool.shutdownNow();
-              }
-
-              static void close(Closeable c) {
-                  try {
-                      if (c != null) c.close();
-                  } catch (Exception ignored) {
-                  }
-              }
-
-              // ---------------------------------------------------------------- parsing helpers
-
-              static final class Req {
-                  String method, target, version;
-                  final List<String> headers = new ArrayList<>();
-
-                  String header(String name) {
-                      for (String h : headers) {
-                          int i = h.indexOf(':');
-                          if (i > 0 && h.substring(0, i).trim().equalsIgnoreCase(name)) return h.substring(i + 1).trim();
-                      }
-                      return null;
-                  }
-
-                  String headerText() {
-                      StringBuilder sb = new StringBuilder();
-                      for (String h : headers) sb.append(h).append('\n');
-                      return sb.toString();
-                  }
-              }
-
-              static String readLine(InputStream in) throws IOException {
-                  StringBuilder sb = new StringBuilder();
-                  int c;
-                  while ((c = in.read()) != -1) {
-                      if (c == '\n') {
-                          int n = sb.length();
-                          if (n > 0 && sb.charAt(n - 1) == '\r') sb.setLength(n - 1);
-                          return sb.toString();
-                      }
-                      sb.append((char) c);
-                      if (sb.length() > 65536) throw new IOException("line too long");
-                  }
-                  return sb.length() == 0 ? null : sb.toString();
-              }
-
-              static Req readReq(InputStream in) throws IOException {
-                  String line = readLine(in);
-                  while (line != null && line.isEmpty()) line = readLine(in);
-                  if (line == null) return null;
-                  String[] p = line.split(" ", 3);
-                  if (p.length < 2) return null;
-                  Req r = new Req();
-                  r.method = p[0];
-                  r.target = p[1];
-                  r.version = p.length > 2 ? p[2] : "HTTP/1.1";
-                  String h;
-                  while ((h = readLine(in)) != null && !h.isEmpty()) r.headers.add(h);
-                  return r;
-              }
-
-              static String[] hostPort(String s, int def) {
-                  s = s.trim();
-                  String host = s;
-                  int port = def;
-                  if (s.startsWith("[")) {
-                      int e = s.indexOf(']');
-                      host = s.substring(1, e);
-                      if (s.length() > e + 1 && s.charAt(e + 1) == ':') port = Integer.parseInt(s.substring(e + 2));
-                  } else {
-                      int c = s.lastIndexOf(':');
-                      if (c > 0 && s.indexOf(':') == c) {
-                          host = s.substring(0, c);
-                          port = Integer.parseInt(s.substring(c + 1));
-                      }
-                  }
-                  return new String[]{host, String.valueOf(port)};
-              }
-
-              private static int indexOfAny(String s, String chars) {
-                  for (int i = 0; i < s.length(); i++) if (chars.indexOf(s.charAt(i)) >= 0) return i;
-                  return -1;
-              }
-
-              private static void copyN(InputStream in, OutputStream out, long n) throws IOException {
-                  byte[] buf = new byte[16384];
-                  while (n > 0) {
-                      int r = in.read(buf, 0, (int) Math.min(buf.length, n));
-                      if (r < 0) throw new EOFException();
-                      out.write(buf, 0, r);
-                      n -= r;
-                  }
-              }
-
-              private static void copyBody(Req r, InputStream in, OutputStream out) throws IOException {
-                  String te = r.header("Transfer-Encoding");
-                  if (te != null && te.toLowerCase(Locale.ROOT).contains("chunked")) {
-                      while (true) {
-                          String line = readLine(in);
-                          if (line == null) throw new EOFException();
-                          out.write((line + "\r\n").getBytes(ISO));
-                          String sz = line;
-                          int sc = sz.indexOf(';');
-                          if (sc >= 0) sz = sz.substring(0, sc);
-                          long n = Long.parseLong(sz.trim(), 16);
-                          if (n == 0) {
-                              String t;
-                              while ((t = readLine(in)) != null) {
-                                  out.write((t + "\r\n").getBytes(ISO));
-                                  if (t.isEmpty()) break;
-                              }
-                              break;
-                          }
-                          copyN(in, out, n);
-                          readLine(in);
-                          out.write("\r\n".getBytes(ISO));
-                      }
-                      out.flush();
-                      return;
-                  }
-                  String cl = r.header("Content-Length");
-                  if (cl != null) {
-                      copyN(in, out, Long.parseLong(cl.trim()));
-                      out.flush();
-                  }
-              }
-
-              // ---------------------------------------------------------------- upstream -> client pump
-
-              static final class Pump implements Runnable {
-                  final InputStream in;
-                  final OutputStream out;
-                  final Closeable clientSide;
-                  volatile boolean stale;
-
-                  Pump(InputStream in, OutputStream out, Closeable clientSide) {
-                      this.in = in;
-                      this.out = out;
-                      this.clientSide = clientSide;
-                  }
-
-                  @Override
-                  public void run() {
-                      byte[] buf = new byte[16384];
-                      try {
-                          int n;
-                          while ((n = in.read(buf)) >= 0) {
-                              synchronized (out) {
-                                  out.write(buf, 0, n);
-                                  out.flush();
-                              }
-                          }
-                      } catch (Exception ignored) {
-                      }
-                      if (!stale) close(clientSide);
-                  }
-              }
-
-              // ---------------------------------------------------------------- one client connection
-
-              static final class Conn implements Runnable {
-                  final Socket client;
-                  Socket cliTop;
-                  Socket up;
-                  OutputStream upOut;
-                  String upKey;
-                  Pump pump;
-
-                  Conn(Socket s) {
-                      client = s;
-                      cliTop = s;
-                  }
-
-                  @Override
-                  public void run() {
-                      active.add(client);
-                      try {
-                          InputStream in = new BufferedInputStream(client.getInputStream(), 16384);
-                          OutputStream out = client.getOutputStream();
-                          Req r = readReq(in);
-                          if (r == null) return;
-                          if ("CONNECT".equalsIgnoreCase(r.method)) {
-                              String[] hp = hostPort(r.target, 443);
-                              String host = hp[0];
-                              int port = Integer.parseInt(hp[1]);
-                              Store.add(new Store.Entry("CONNECT", host + ":" + port, r.headerText()));
-                              out.write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(ISO));
-                              out.flush();
-                              SSLSocket ssl;
-                              try {
-                                  ssl = (SSLSocket) Certs.contextFor(host).getSocketFactory()
-                                          .createSocket(client, host, port, true);
-                                  ssl.setUseClientMode(false);
-                                  ssl.startHandshake();
-                              } catch (Exception e) {
-                                  Store.add(new Store.Entry("TLS-FAIL", host + ":" + port,
-                                          "Handshake with the app failed: " + e.getMessage()
-                                                  + "\nThe app most likely does not trust user-installed CAs "
-                                                  + "(Android 7+ default) or uses certificate pinning."));
-                                  return;
-                              }
-                              cliTop = ssl;
-                              in = new BufferedInputStream(ssl.getInputStream(), 16384);
-                              out = ssl.getOutputStream();
-                              serve("https", host, port, in, out, null);
-                          } else {
-                              serve("http", null, 0, in, out, r);
-                          }
-                      } catch (Exception ignored) {
-                      } finally {
-                          closeUp();
-                          ProxyServer.close(cliTop);
-                          ProxyServer.close(client);
-                          active.remove(client);
-                      }
-                  }
-
-                  void serve(String scheme, String fHost, int fPort, InputStream in, OutputStream out, Req first)
-                          throws IOException {
-                      Req r = first != null ? first : readReq(in);
-                      while (r != null) {
-                          String host = fHost;
-                          int port = fPort;
-                          String path = r.target;
-                          if (fHost == null) {
-                              String t = r.target;
-                              String[] a;
-                              if (t.regionMatches(true, 0, "http://", 0, 7)) {
-                                  String rest = t.substring(7);
-                                  int i = indexOfAny(rest, "/?");
-                                  String hp = i < 0 ? rest : rest.substring(0, i);
-                                  if (i < 0) path = "/";
-                                  else if (rest.charAt(i) == '?') path = "/" + rest.substring(i);
-                                  else path = rest.substring(i);
-                                  a = hostPort(hp, 80);
-                              } else {
-                                  String h = r.header("Host");
-                                  if (h == null) {
-                                      out.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".getBytes(ISO));
-                                      out.flush();
-                                      return;
-                                  }
-                                  a = hostPort(h, 80);
-                              }
-                              host = a[0];
-                              port = Integer.parseInt(a[1]);
-                          }
-                          int def = scheme.equals("https") ? 443 : 80;
-                          String url = scheme + "://" + (host.contains(":") ? "[" + host + "]" : host)
-                                  + (port == def ? "" : ":" + port) + path;
-                          Store.add(new Store.Entry(r.method, url, r.headerText()));
-
-                          String key = scheme + "|" + host + ":" + port;
-                          if (up == null || !key.equals(upKey) || up.isClosed()) {
-                              closeUp();
-                              try {
-                                  connectUp(scheme, host, port, out);
-                                  upKey = key;
-                              } catch (Exception e) {
-                                  Store.add(new Store.Entry("ERROR", url, "Upstream connect failed: " + e));
-                                  out.write(("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                                          .getBytes(ISO));
-                                  out.flush();
-                                  return;
-                              }
-                          }
-
-                          StringBuilder sb = new StringBuilder();
-                          sb.append(r.method).append(' ').append(path).append(' ').append(r.version).append("\r\n");
-                          for (String h : r.headers) {
-                              String lower = h.toLowerCase(Locale.ROOT);
-                              if (lower.startsWith("proxy-connection:") || lower.startsWith("proxy-authorization:")) continue;
-                              sb.append(h).append("\r\n");
-                          }
-                          sb.append("\r\n");
-                          upOut.write(sb.toString().getBytes(ISO));
-
-                          if (r.header("Upgrade") != null) {
-                              upOut.flush();
-                              byte[] buf = new byte[16384];
-                              int n;
-                              while ((n = in.read(buf)) >= 0) {
-                                  upOut.write(buf, 0, n);
-                                  upOut.flush();
-                              }
-                              return;
-                          }
-                          copyBody(r, in, upOut);
-                          upOut.flush();
-                          r = readReq(in);
-                      }
-                  }
-
-                  void connectUp(String scheme, String host, int port, OutputStream clientOut) throws Exception {
-                      Socket s = new Socket();
-                      s.connect(new InetSocketAddress(host, port), 15000);
-                      if (scheme.equals("https")) {
-                          SSLSocket ss = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
-                                  .createSocket(s, host, port, true);
-                          ss.startHandshake();
-                          if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ss.getSession())) {
-                              ProxyServer.close(ss);
-                              throw new SSLPeerUnverifiedException("Server certificate does not match " + host);
-                          }
-                          s = ss;
-                      }
-                      up = s;
-                      upOut = s.getOutputStream();
-                      pump = new Pump(s.getInputStream(), clientOut, cliTop);
-                      pool.execute(pump);
-                  }
-
-                  void closeUp() {
-                      if (pump != null) pump.stale = true;
-                      ProxyServer.close(up);
-                      up = null;
-                      upOut = null;
-                      pump = null;
-                      upKey = null;
-                  }
-              }
-          }
-          __EOF__
-          mkdir -p app/src/main/java/com/netcapture/app
-          cat > app/src/main/java/com/netcapture/app/ProxyService.java <<'__EOF__'
-          package com.netcapture.app;
-
-          import android.app.Notification;
-          import android.app.NotificationChannel;
-          import android.app.NotificationManager;
-          import android.app.Service;
-          import android.content.Intent;
-          import android.os.IBinder;
-
-          public class ProxyService extends Service {
-
-              static final String ACTION_STOP = "com.netcapture.app.STOP";
-
-              @Override
-              public IBinder onBind(Intent intent) {
-                  return null;
-              }
-
-              @Override
-              public int onStartCommand(Intent intent, int flags, int startId) {
-                  if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-                      ProxyServer.stop();
-                      stopForeground(true);
-                      stopSelf();
-                      return START_NOT_STICKY;
-                  }
-                  NotificationManager nm = getSystemService(NotificationManager.class);
-                  nm.createNotificationChannel(new NotificationChannel("capture", "Capture", NotificationManager.IMPORTANCE_LOW));
-                  Notification n = new Notification.Builder(this, "capture")
-                          .setContentTitle("NetCapture")
-                          .setContentText("Proxy listening on 127.0.0.1:" + ProxyServer.PORT)
-                          .setSmallIcon(android.R.drawable.ic_menu_info_details)
-                          .build();
-                  startForeground(1, n);
-                  ProxyServer.start(getApplicationContext());
-                  return START_STICKY;
-              }
-          }
-          __EOF__
-          mkdir -p app/src/main/java/com/netcapture/app
-          cat > app/src/main/java/com/netcapture/app/CaptureVpnService.java <<'__EOF__'
-          package com.netcapture.app;
-
-          import android.content.Intent;
-          import android.net.ProxyInfo;
-          import android.net.VpnService;
-          import android.os.ParcelFileDescriptor;
-
-          /**
-           * Best-effort "system-wide" mode: registers a VPN network that carries an HTTP proxy
-           * setting (127.0.0.1:8888). Apps that honour the system proxy will send traffic to our proxy.
-           * No packets are routed into the tunnel, so normal connectivity is not affected.
-           */
-          public class CaptureVpnService extends VpnService {
-
-              static volatile boolean running;
-              private ParcelFileDescriptor pfd;
-
-              @Override
-              public int onStartCommand(Intent intent, int flags, int startId) {
-                  if (intent != null && ProxyService.ACTION_STOP.equals(intent.getAction())) {
-                      shutdown();
-                      return START_NOT_STICKY;
-                  }
-                  ProxyServer.start(getApplicationContext());
-                  if (pfd == null) {
-                      try {
-                          Builder b = new Builder()
-                                  .setSession("NetCapture")
-                                  .addAddress("10.77.0.2", 32)
-                                  .addRoute("10.77.0.1", 32)
-                                  .setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", ProxyServer.PORT));
-                          b.addDisallowedApplication(getPackageName());
-                          pfd = b.establish();
-                          running = pfd != null;
-                      } catch (Exception e) {
-                          Store.add(new Store.Entry("ERROR", "VPN start failed", String.valueOf(e)));
-                      }
-                  }
-                  return START_STICKY;
-              }
-
-              private void shutdown() {
-                  running = false;
-                  ProxyServer.close(pfd);
-                  pfd = null;
-                  stopSelf();
-              }
-
-              @Override
-              public void onRevoke() {
-                  shutdown();
-              }
-
-              @Override
-              public void onDestroy() {
-                  running = false;
-                  ProxyServer.close(pfd);
-                  pfd = null;
-                  super.onDestroy();
-              }
-          }
-          __EOF__
-          mkdir -p app/src/main/java/com/netcapture/app
-          cat > app/src/main/java/com/netcapture/app/MainActivity.java <<'__EOF__'
-          package com.netcapture.app;
-
-          import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.content.ClipData;
-          import android.content.ClipboardManager;
-          import android.content.ContentValues;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.graphics.Typeface;
-          import android.net.Uri;
-          import android.net.VpnService;
-          import android.os.Build;
-          import android.os.Bundle;
-          import android.os.Environment;
-          import android.provider.MediaStore;
-          import android.provider.Settings;
-          import android.view.View;
-          import android.view.ViewGroup;
-          import android.widget.ArrayAdapter;
-          import android.widget.Button;
-          import android.widget.LinearLayout;
-          import android.widget.ListView;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
-          import android.widget.Toast;
-
-          import java.io.IOException;
-          import java.io.OutputStream;
-          import java.nio.charset.StandardCharsets;
-          import java.text.SimpleDateFormat;
-          import java.util.Date;
-          import java.util.List;
-          import java.util.Locale;
+          import java.util.Collections;
 
           public class MainActivity extends Activity {
 
-              private ArrayAdapter<Store.Entry> adapter;
-              private Button bProxy, bVpn;
-              private TextView status;
+              private static final String START_URL = "https://m.youtube.com/";
+
+              // TV-style user agent so youtube.com serves the original TV (leanback) interface.
+              // If you ever get the desktop site or an "unsupported browser" page, change this.
+              private static final String TV_UA =
+                      "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) "
+                              + "85.0.4183.93/6.5 TV Safari/537.36";
+
+              private WebView web;
+              private String adblockJs = "";
+              private boolean scriptAtDocumentStart = false;
+              private long lastBack = 0;
+
+              @SuppressLint("SetJavaScriptEnabled")
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+                  adblockJs = readAsset("adblock.js");
+
+                  web = new WebView(this);
+                  web.setBackgroundColor(Color.BLACK);
+                  setContentView(web, new ViewGroup.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setUserAgentString(TV_UA);
+                  s.setLoadWithOverviewMode(true);
+                  s.setUseWideViewPort(true);
+
+                  CookieManager cm = CookieManager.getInstance();
+                  cm.setAcceptCookie(true);
+                  cm.setAcceptThirdPartyCookies(web, true);
+
+                  // Preferred: run before any page script so nothing can capture JSON.parse first.
+                  if (!adblockJs.isEmpty()
+                          && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                      WebViewCompat.addDocumentStartJavaScript(
+                              web, adblockJs, Collections.singleton("https://*.youtube.com"));
+                      scriptAtDocumentStart = true;
+                  }
+
+                  web.setWebChromeClient(new WebChromeClient());
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          String scheme = r.getUrl().getScheme();
+                          // true = block. Only http(s) stays inside the app.
+                          return !("https".equals(scheme) || "http".equals(scheme));
+                      }
+
+                      @Override
+                      public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                          // Fallback for old WebView versions without document-start scripts.
+                          if (!scriptAtDocumentStart && !adblockJs.isEmpty()) {
+                              v.evaluateJavascript(adblockJs, null);
+                          }
+                      }
+
+                      @Override
+                      public boolean onRenderProcessGone(WebView v,
+                                                         android.webkit.RenderProcessGoneDetail d) {
+                          recreate();
+                          return true;
+                      }
+                  });
+
+                  if (savedInstanceState != null) {
+                      web.restoreState(savedInstanceState);
+                  } else {
+                      web.loadUrl(START_URL);
+                  }
+                  web.requestFocus();
+              }
+
+              private String readAsset(String name) {
+                  try (InputStream in = getAssets().open(name)) {
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[4096];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      return out.toString("UTF-8");
+                  } catch (Exception e) {
+                      return "";
+                  }
+              }
 
               @Override
-              protected void onCreate(Bundle saved) {
-                  super.onCreate(saved);
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+              public boolean onKeyDown(int keyCode, KeyEvent event) {
+                  if (keyCode == KeyEvent.KEYCODE_BACK) {
+                      long now = System.currentTimeMillis();
+                      if (now - lastBack < 700) {      // double-press Back = exit app
+                          finish();
+                          return true;
+                      }
+                      lastBack = now;
+                      // YouTube TV expects Escape (keyCode 27) as "back".
+                      web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE));
+                      web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE));
+                      return true;
                   }
-                  int p = dp(8);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(p, p, p, p);
+                  return super.onKeyDown(keyCode, event);
+              }
 
-                  status = new TextView(this);
-                  status.setTextSize(12);
-                  root.addView(status);
-
-                  bProxy = btn("Start proxy", new View.OnClickListener() {
-                      public void onClick(View v) { toggleProxy(); }
-                  });
-                  bVpn = btn("Start VPN-proxy", new View.OnClickListener() {
-                      public void onClick(View v) { toggleVpn(); }
-                  });
-                  root.addView(row(bProxy, bVpn));
-                  root.addView(row(
-                          btn("1. Save CA cert", new View.OnClickListener() {
-                              public void onClick(View v) { saveCa(); }
-                          }),
-                          btn("2. Security settings", new View.OnClickListener() {
-                              public void onClick(View v) { startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)); }
-                          })));
-                  root.addView(row(
-                          btn("3. Wi-Fi settings", new View.OnClickListener() {
-                              public void onClick(View v) { startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)); }
-                          }),
-                          btn("Save log", new View.OnClickListener() {
-                              public void onClick(View v) { saveLog(); }
-                          }),
-                          btn("Clear", new View.OnClickListener() {
-                              public void onClick(View v) { Store.clear(); }
-                          })));
-
-                  ListView lv = new ListView(this);
-                  adapter = new ArrayAdapter<Store.Entry>(this, android.R.layout.simple_list_item_1) {
-                      @Override
-                      public View getView(int pos, View cv, ViewGroup parent) {
-                          TextView t = (TextView) super.getView(pos, cv, parent);
-                          t.setTextSize(12);
-                          t.setTypeface(Typeface.MONOSPACE);
-                          return t;
-                      }
-                  };
-                  lv.setAdapter(adapter);
-                  lv.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
-                      @Override
-                      public void onItemClick(android.widget.AdapterView<?> parent, View view, int pos, long id) {
-                          show(adapter.getItem(pos));
-                      }
-                  });
-                  root.addView(lv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-                  setContentView(root);
+              @Override
+              protected void onSaveInstanceState(Bundle outState) {
+                  super.onSaveInstanceState(outState);
+                  web.saveState(outState);
               }
 
               @Override
               protected void onResume() {
                   super.onResume();
-                  Store.setListener(new Runnable() {
-                      public void run() { refresh(); }
-                  });
-                  refresh();
+                  web.onResume();
+                  web.resumeTimers();
               }
 
               @Override
               protected void onPause() {
-                  Store.setListener(null);
+                  CookieManager.getInstance().flush();
+                  web.onPause();
                   super.onPause();
               }
 
-              private void refresh() {
-                  adapter.clear();
-                  adapter.addAll(Store.snapshot());
-                  boolean pr = ProxyServer.isRunning();
-                  boolean vp = CaptureVpnService.running;
-                  bProxy.setText(pr ? "Stop proxy" : "Start proxy");
-                  bVpn.setText(vp ? "Stop VPN-proxy" : "Start VPN-proxy");
-                  status.setText("Proxy 127.0.0.1:" + ProxyServer.PORT + ": " + (pr ? "RUNNING" : "stopped")
-                          + "   |   VPN-proxy: " + (vp ? "ON" : "off") + "   |   requests: " + adapter.getCount()
-                          + "\nSetup: start proxy > save + install CA cert > set Wi-Fi proxy to 127.0.0.1:" + ProxyServer.PORT
-                          + " (or use VPN-proxy). Tap a row for full URL + headers.");
-              }
-
-              private void toggleProxy() {
-                  if (ProxyServer.isRunning()) {
-                      startService(new Intent(this, ProxyService.class).setAction(ProxyService.ACTION_STOP));
-                  } else {
-                      startForegroundService(new Intent(this, ProxyService.class));
-                  }
-                  delayedRefresh();
-              }
-
-              private void toggleVpn() {
-                  if (CaptureVpnService.running) {
-                      startService(new Intent(this, CaptureVpnService.class).setAction(ProxyService.ACTION_STOP));
-                      delayedRefresh();
-                      return;
-                  }
-                  Intent pi = VpnService.prepare(this);
-                  if (pi != null) startActivityForResult(pi, 100);
-                  else startVpn();
-              }
-
-              private void startVpn() {
-                  startService(new Intent(this, CaptureVpnService.class));
-                  delayedRefresh();
-              }
-
               @Override
-              protected void onActivityResult(int req, int res, Intent data) {
-                  super.onActivityResult(req, res, data);
-                  if (req == 100 && res == RESULT_OK) startVpn();
-              }
-
-              private void delayedRefresh() {
-                  status.postDelayed(new Runnable() {
-                      public void run() { refresh(); }
-                  }, 600);
-              }
-
-              private void saveCa() {
-                  final Context app = getApplicationContext();
-                  new Thread(new Runnable() {
-                      public void run() {
-                          try {
-                              Certs.init(app);
-                              saveToDownloads("NetCaptureCA.crt", "application/x-x509-ca-cert", Certs.caDer());
-                              toast("Saved Downloads/NetCaptureCA.crt - now install it via Security settings > "
-                                      + "Encryption & credentials > Install a certificate > CA certificate");
-                          } catch (Exception e) {
-                              toast("CA export failed: " + e);
-                          }
-                      }
-                  }).start();
-              }
-
-              private void saveLog() {
-                  List<Store.Entry> all = Store.snapshot();
-                  StringBuilder sb = new StringBuilder();
-                  SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
-                  for (int i = all.size() - 1; i >= 0; i--) {
-                      Store.Entry e = all.get(i);
-                      sb.append("=== ").append(f.format(new Date(e.time))).append("\n")
-                              .append(e.method).append(' ').append(e.url).append("\n")
-                              .append(e.headers).append("\n");
+              protected void onDestroy() {
+                  if (web != null) {
+                      ((ViewGroup) web.getParent()).removeView(web);
+                      web.destroy();
                   }
-                  try {
-                      String name = "netcapture_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".txt";
-                      saveToDownloads(name, "text/plain", sb.toString().getBytes(StandardCharsets.UTF_8));
-                      toast("Saved Downloads/" + name);
-                  } catch (Exception e) {
-                      toast("Save failed: " + e);
-                  }
-              }
-
-              private void saveToDownloads(String name, String mime, byte[] data) throws IOException {
-                  ContentValues v = new ContentValues();
-                  v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                  v.put(MediaStore.Downloads.MIME_TYPE, mime);
-                  v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-                  Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-                  if (u == null) throw new IOException("MediaStore insert failed");
-                  try (OutputStream o = getContentResolver().openOutputStream(u)) {
-                      o.write(data);
-                  }
-              }
-
-              private void show(final Store.Entry e) {
-                  if (e == null) return;
-                  TextView tv = new TextView(this);
-                  tv.setText(e.full());
-                  tv.setTextIsSelectable(true);
-                  tv.setTypeface(Typeface.MONOSPACE);
-                  tv.setTextSize(12);
-                  tv.setPadding(dp(16), dp(16), dp(16), dp(16));
-                  ScrollView sv = new ScrollView(this);
-                  sv.addView(tv);
-                  new AlertDialog.Builder(this)
-                          .setView(sv)
-                          .setPositiveButton("Close", null)
-                          .setNeutralButton("Copy", new android.content.DialogInterface.OnClickListener() {
-                              public void onClick(android.content.DialogInterface d, int w) {
-                                  ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                                  cm.setPrimaryClip(ClipData.newPlainText("request", e.full()));
-                              }
-                          })
-                          .show();
-              }
-
-              private void toast(final String s) {
-                  runOnUiThread(new Runnable() {
-                      public void run() { Toast.makeText(MainActivity.this, s, Toast.LENGTH_LONG).show(); }
-                  });
-              }
-
-              private Button btn(String t, View.OnClickListener l) {
-                  Button b = new Button(this);
-                  b.setText(t);
-                  b.setAllCaps(false);
-                  b.setTextSize(12);
-                  b.setOnClickListener(l);
-                  return b;
-              }
-
-              private LinearLayout row(View... v) {
-                  LinearLayout r = new LinearLayout(this);
-                  for (View x : v) r.addView(x, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                  return r;
-              }
-
-              private int dp(int v) {
-                  return (int) (v * getResources().getDisplayMetrics().density);
+                  super.onDestroy();
               }
           }
-          __EOF__
+          EOF
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Prepare signing key
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEYPASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KS="$GITHUB_WORKSPACE/_android/app/release.jks"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$KS"
+            echo "KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${KS_KEYPASS:-$KS_PASS}" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No KEYSTORE_BASE64 secret set. Using a throwaway key: this APK cannot be installed over a previous build signed with a different key (uninstall first)."
+            keytool -genkeypair -v -keystore "$KS" -storepass android -keypass android \
+              -alias key -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=YtAdBlockTv, O=Local, C=US"
+            echo "KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=key" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+          fi
+          echo "KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
 
-      - name: Upload APK
+      - name: Build release APK
+        run: gradle -p "$GITHUB_WORKSPACE/_android" assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          cp _android/app/build/outputs/apk/release/app-release.apk dist/YouTube-AdBlock-TV.apk
+          ls -l dist
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NetCapture-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          name: YouTube-AdBlock-TV-apk
+          path: dist/YouTube-AdBlock-TV.apk
+
+      - name: Publish GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/YouTube-AdBlock-TV.apk
