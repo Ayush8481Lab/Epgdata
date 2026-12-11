@@ -277,7 +277,7 @@ jobs:
 
           public class MainActivity extends Activity {
 
-              private static final String START_URL = "https://m.youtube.com/";
+              private static final String START_URL = "https://www.hotstar.com/in/tv/";
 
               // TV-style user agent so youtube.com serves the original TV (leanback) interface.
               // If you ever get the desktop site or an "unsupported browser" page, change this.
